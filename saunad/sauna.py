@@ -46,6 +46,21 @@ FATAL_ERR = "914"                # ERR_KEY_OR_VER — wrong localKey/protocol ve
 REDISCOVER_AFTER = 3             # consecutive connect failures (901/905) before hunting a moved device
 REDISCOVER_INTERVAL = 60.0       # seconds: floor between rediscovery scans
 
+# Plain-English gloss for tinytuya's numeric error codes (it namespaces its own at 900+, so
+# they read like nothing standard). Used as a fallback when the error dict lacks Error text.
+ERR_MEANINGS = {
+    "900": "invalid JSON from device",
+    "901": "unable to connect — device unreachable at this IP",
+    "902": "timeout waiting for device",
+    "903": "value out of range",
+    "904": "unexpected payload from device",
+    "905": "device offline / unreachable",
+    "906": "device in unknown state",
+    "907": "function not supported by device",
+    "908": "device22 detection failed",
+    "914": "wrong localKey or protocol version",
+}
+
 
 def _err_code(st: Any) -> Optional[str]:
     """tinytuya returns {'Err': '905', 'Error': '...'} on failure instead of raising."""
@@ -114,10 +129,14 @@ class SaunaClient:
             self._connect_fail_streak += 1
         else:                               # it answered (with an error) → reachable, not moved
             self._connect_fail_streak = 0
+        # Surface the plain-English meaning, not just tinytuya's opaque number. Prefer the
+        # device's own Error text, fall back to our gloss, so logs read at a glance.
+        meaning = (st.get("Error") if isinstance(st, dict) else None) \
+            or ERR_MEANINGS.get(code) or "unknown error"
         if code == FATAL_ERR:
-            log.error("sauna FATAL error %s (check localKey/version): %s", code, st)
+            log.error("sauna FATAL error %s — %s (check localKey/version): %s", code, meaning, st)
         else:
-            log.warning("sauna device error %s: %s", code, st)
+            log.warning("sauna device error %s — %s", code, meaning)
 
     # ---- rediscovery (device moved to a new DHCP IP) ----
     def _ip_file(self) -> str:
