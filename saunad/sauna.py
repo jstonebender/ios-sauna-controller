@@ -10,7 +10,9 @@ failures, so we detect those explicitly and force a reconnect.
 import asyncio
 import concurrent.futures
 import contextlib
+import json
 import logging
+import os
 import time
 from typing import Any, Optional
 
@@ -40,6 +42,9 @@ TIMER_RANGE = (0, 90)
 POLL_CEILING_SEC = 25.0          # keep well under the Tuya idle-drop (~30s); poll = keepalive
 STICKY_TTL_SEC = 8.0             # hold a commanded DP over a lagging poll
 FATAL_ERR = "914"                # ERR_KEY_OR_VER — wrong localKey/protocol version
+
+REDISCOVER_AFTER = 3             # consecutive connect failures (901/905) before hunting a moved device
+REDISCOVER_INTERVAL = 60.0       # seconds: floor between rediscovery scans
 
 
 def _err_code(st: Any) -> Optional[str]:
@@ -71,6 +76,8 @@ class SaunaClient:
         self._updated = 0.0
         self._temp_history: list[tuple[float, int]] = []  # (ts, currentTempF)
         self._task: Optional[asyncio.Task] = None
+        self._connect_fail_streak = 0   # runs of 901/905 → the device may have moved (DHCP)
+        self._last_rediscover = 0.0
 
     # ---- connection / io ----
     def _connect(self) -> tinytuya.Device:
@@ -103,10 +110,81 @@ class SaunaClient:
 
     def _handle_error(self, code: str, st: Any) -> None:
         self._online = False
+        if code in ("901", "905"):          # unreachable at this IP — it may have moved (DHCP)
+            self._connect_fail_streak += 1
+        else:                               # it answered (with an error) → reachable, not moved
+            self._connect_fail_streak = 0
         if code == FATAL_ERR:
             log.error("sauna FATAL error %s (check localKey/version): %s", code, st)
         else:
             log.warning("sauna device error %s: %s", code, st)
+
+    # ---- rediscovery (device moved to a new DHCP IP) ----
+    def _ip_file(self) -> str:
+        import schedules  # lazy: shares the writable state volume, no import-order coupling
+        return os.path.join(schedules.state_dir(), "device_ip.json")
+
+    def _load_discovered_ip(self) -> Optional[str]:
+        try:
+            with open(self._ip_file()) as f:
+                d = json.load(f)
+            return d.get("ip") if d.get("devId") == self.dev_id else None
+        except Exception:
+            return None
+
+    def _save_discovered_ip(self, ip: str) -> None:
+        try:
+            tmp = self._ip_file() + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"devId": self.dev_id, "ip": ip}, f)
+            os.replace(tmp, self._ip_file())
+        except Exception as e:
+            log.warning("could not persist discovered IP: %s", e)
+
+    def _verify_blocking(self, ip: str) -> bool:
+        """Confirm the device at `ip` is ours and the localKey works — one off-band status."""
+        try:
+            d = tinytuya.Device(self.dev_id, ip, self.local_key, version=self.version)
+            d.set_socketTimeout(4)
+            d.set_socketRetryLimit(1)
+            s = d.status()
+            with contextlib.suppress(Exception):
+                d.close()
+            return isinstance(s, dict) and "dps" in s and _err_code(s) is None
+        except Exception:
+            return False
+
+    def _find_device_blocking(self) -> Optional[str]:
+        """Find our devId on the LAN after it stops answering at the configured IP:
+        last-known-good first, then a tinytuya UDP broadcast scan matched by device id."""
+        saved = self._load_discovered_ip()
+        if saved and saved != self.ip and self._verify_blocking(saved):
+            return saved
+        try:
+            found = tinytuya.deviceScan(False, 2) or {}
+        except Exception as e:
+            log.warning("rediscover scan failed: %s", e)
+            found = {}
+        for ip, info in found.items():
+            if self.dev_id in (info.get("gwId"), info.get("id")) and ip != self.ip \
+                    and self._verify_blocking(ip):
+                return ip
+        return None
+
+    async def _rediscover(self) -> None:
+        """After a run of connect failures, locate the device's current IP and switch to it,
+        so a DHCP move (e.g. the sauna powered off a while) self-heals without a config edit."""
+        self._last_rediscover = time.time()
+        loop = asyncio.get_running_loop()
+        new_ip = await loop.run_in_executor(self._executor, self._find_device_blocking)
+        if not new_ip or new_ip == self.ip:
+            return
+        old, self.ip = self.ip, new_ip
+        await self._drop_connection()            # force a reconnect at the new IP
+        self._connect_fail_streak = 0
+        self._save_discovered_ip(new_ip)
+        log.warning("device rediscovered: %s -> %s (devId …%s); reconnecting",
+                    old, new_ip, self.dev_id[-6:])
 
     # ---- lifecycle ----
     async def start(self):
@@ -141,6 +219,11 @@ class SaunaClient:
                 # ever one connection at a time.
                 with contextlib.suppress(Exception):
                     await self._drop_connection()
+            # Device unreachable for a while? It may have taken a new DHCP IP — go find it.
+            if (self._connect_fail_streak >= REDISCOVER_AFTER
+                    and time.time() - self._last_rediscover >= REDISCOVER_INTERVAL):
+                with contextlib.suppress(Exception):
+                    await self._rediscover()
             await asyncio.sleep(self.poll_interval)
 
     # ---- state ----
@@ -158,6 +241,7 @@ class SaunaClient:
             self._online = False
             raise RuntimeError("device returned no dps")
         self._merge_polled(dps)
+        self._connect_fail_streak = 0
         return dps
 
     async def refresh(self) -> dict:

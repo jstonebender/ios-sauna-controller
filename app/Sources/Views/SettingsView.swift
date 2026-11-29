@@ -26,7 +26,8 @@ struct SettingsView: View {
                             if testing { ProgressView() } }
                     }
                     if let r = testResult {
-                        Text(r).font(.footnote).foregroundStyle(r.hasPrefix("✓") ? .green : Theme.emberHot)
+                        Text(r).font(.footnote).foregroundStyle(
+                            r.hasPrefix("✓") ? .green : (r.hasPrefix("⚠") ? Theme.ember : Theme.emberHot))
                     }
                 } header: { Text("saunad bridge") } footer: {
                     Text("Reads (temperature) are open; controlling the sauna needs the API key. Reach it away from home via Tailscale.")
@@ -108,7 +109,16 @@ struct SettingsView: View {
         Task {
             await store.refresh()
             testing = false
-            testResult = store.reachable ? "✓ Connected" : "✗ \(store.lastError ?? "unreachable")"
+            // Two hops: phone→bridge (reachable) and bridge→sauna (state.online). A healthy
+            // bridge that can't see the heater (e.g. the sauna moved to a new DHCP IP) now
+            // reads as "sauna offline" instead of a misleading plain "Connected".
+            if !store.reachable {
+                testResult = "✗ \(store.lastError ?? "bridge unreachable")"
+            } else if store.state.online {
+                testResult = "✓ Bridge + sauna connected"
+            } else {
+                testResult = "⚠ Bridge OK · sauna offline (check sauna power / Wi-Fi)"
+            }
         }
     }
 }
