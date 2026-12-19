@@ -104,7 +104,7 @@ targets:
   SaunaControllerWatch:
     type: application
     platform: watchOS
-    deploymentTarget: "11.0"
+    deploymentTarget: "10.0"   # @Observable needs watchOS 10; matches the paired watch
     configFiles:
       Debug: Config.xcconfig
       Release: Config.xcconfig
