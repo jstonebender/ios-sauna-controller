@@ -74,6 +74,8 @@ targets:
     # it would otherwise force one file onto every config.
     dependencies:
       - target: SaunaControllerWidget
+      - target: SaunaControllerWatch
+        embed: true
 
   SaunaControllerWidget:
     type: app-extension
@@ -97,7 +99,42 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
 
+  # Read-only watchOS companion: shows the schedule, fed by the phone over
+  # WatchConnectivity and able to pull saunad's open /schedules directly on WiFi.
+  SaunaControllerWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "11.0"
+    configFiles:
+      Debug: Config.xcconfig
+      Release: Config.xcconfig
+      Debug-FreeTeam: Config.xcconfig
+    sources:
+      - Watch
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mitchsteiner.saunacontroller.watchkitapp
+        PRODUCT_NAME: SaunaControllerWatch
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "4"
+    info:
+      path: Info-Watch.plist
+      properties:
+        CFBundleDisplayName: Sauna
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.mitchsteiner.saunacontroller
+        NSLocalNetworkUsageDescription: "Sauna Controller reads your sauna schedule from saunad on your local network."
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+
 schemes:
+  SaunaControllerWatch:
+    build:
+      targets:
+        SaunaControllerWatch: all
+    run:
+      config: Debug
   SaunaController:
     build:
       targets:

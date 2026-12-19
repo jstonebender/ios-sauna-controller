@@ -25,6 +25,18 @@ struct SaunaControllerApp: App {
                 .environment(heating)
                 .tint(Theme.ember)
                 .preferredColorScheme(.dark)
+                .task {
+                    // Sync the current schedule to the watch on launch, then whenever
+                    // the schedule or the saunad address changes.
+                    PhoneWatchLink.shared.sync(schedules: schedules.schedules,
+                                               saunadURL: settings.baseURL)
+                }
+                .onChange(of: schedules.schedules) { _, new in
+                    PhoneWatchLink.shared.sync(schedules: new, saunadURL: settings.baseURL)
+                }
+                .onChange(of: settings.baseURL) { _, url in
+                    PhoneWatchLink.shared.sync(schedules: schedules.schedules, saunadURL: url)
+                }
         }
         .modelContainer(for: SaunaSession.self)
     }

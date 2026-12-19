@@ -1,3 +1,6 @@
+// ActivityKit (Live Activities) exists on iOS, not watchOS. Guarding the whole file
+// lets this live in Shared and compile to nothing in the watch target.
+#if canImport(ActivityKit)
 import ActivityKit
 import Foundation
 
@@ -21,3 +24,4 @@ struct SaunaActivityAttributes: ActivityAttributes {
 
     var label: String = "Sauna"
 }
+#endif
