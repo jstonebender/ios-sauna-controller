@@ -118,6 +118,7 @@ targets:
         PRODUCT_NAME: SaunaControllerWatch
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "4"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Info-Watch.plist
       properties:
